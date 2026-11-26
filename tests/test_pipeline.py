@@ -38,8 +38,11 @@ def test_manifest_roundtrip():
     check('パーサ版が記録されている',
           set(man['parser_version'].unique()) == {config.PARSER_VERSION})
 
-    tasks = manifest.plan(hash_all=False)
-    check('再パース対象が0件（＝二度パースしない）', len(tasks) == 0, f'{len(tasks)} 件')
+    if _has_html():
+        tasks = manifest.plan(hash_all=False)
+        check('再パース対象が0件（＝二度パースしない）', len(tasks) == 0, f'{len(tasks)} 件')
+    else:
+        print('  - data/html 未配置のため再パース対象チェックをスキップ')
 
 
 def test_parser_version_triggers_reparse():

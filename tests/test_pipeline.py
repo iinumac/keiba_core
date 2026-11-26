@@ -19,6 +19,11 @@ from keiba.features import build_features, C03_CONFIG, C04_CONFIG  # noqa: E402
 FAILS = []
 
 
+def _has_html() -> bool:
+    """生HTML（data/html）が配置されているか。クラウド用軽量リポジトリでは False。"""
+    return config.HTML_DIR.exists() and any(config.HTML_DIR.rglob('*.html'))
+
+
 def check(name, cond, detail=''):
     print(f"  {'✓' if cond else '✗'} {name}{('  ' + detail) if detail else ''}")
     if not cond:
@@ -39,6 +44,9 @@ def test_manifest_roundtrip():
 
 def test_parser_version_triggers_reparse():
     print('\n[パーサ版を上げると再パースされる]')
+    if not _has_html():
+        print('  - data/html 未配置のためスキップ')
+        return
     original = config.PARSER_VERSION
     try:
         config.PARSER_VERSION = original + 1
@@ -58,9 +66,12 @@ def test_warehouse_integrity():
     check('レースが入っている', len(races) > 50000, f'{len(races):,} 件')
     check('race_id が一意', races['race_id'].is_unique)
 
-    disk = {p.stem for p in config.HTML_DIR.rglob('*.html')}
-    wh = set(races['race_id'].astype(str))
-    check('HTMLが無いレースは存在しない', len(wh - disk) == 0, f'{len(wh - disk)} 件')
+    if _has_html():
+        disk = {p.stem for p in config.HTML_DIR.rglob('*.html')}
+        wh = set(races['race_id'].astype(str))
+        check('HTMLが無いレースは存在しない', len(wh - disk) == 0, f'{len(wh - disk)} 件')
+    else:
+        print('  - data/html 未配置のためHTML整合チェックをスキップ')
 
     years = pd.to_datetime(races['date'], errors='coerce').dt.year
     check('1970年（パース失敗）の行が無い', (years == 1970).sum() == 0)
@@ -1012,9 +1023,12 @@ def test_audit():
     rep = audit.local()
     check('開催日を数えている', rep.n_race_days > 4000, f'{rep.n_race_days:,} 日')
     check('内部の欠番が無い', not rep.gaps, f'{len(rep.gaps)} 件: {rep.gaps[:5]}')
-    check('HTMLが無いレースが無い', not rep.warehouse_without_html,
-          f'{len(rep.warehouse_without_html)} 件')
-    check('ok 判定が立つ', rep.ok)
+    if _has_html():
+        check('HTMLが無いレースが無い', not rep.warehouse_without_html,
+              f'{len(rep.warehouse_without_html)} 件')
+        check('ok 判定が立つ', rep.ok)
+    else:
+        print('  - data/html 未配置のためHTML欠損チェックをスキップ')
 
     # 欠番を作って検出できることを確かめる
     import pandas as pd

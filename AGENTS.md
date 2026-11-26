@@ -43,3 +43,4 @@ AI エージェント向けの入口。人向けの説明は README.md。
 - **速報予想**:
   `KEIBA_CLOUD_DIRECT=1 python3 scripts/race_now.py <レース指定> --direct`
 - **注意**: クラウド環境でも大量取得はしない（指定レースのみ。レート制御 1秒/req は維持）。手元のローカル端末では引き続き `--direct` / `KEIBA_CLOUD_DIRECT=1` を使わず Colab 経由にする
+- **クラウド用軽量リポジトリへの同期（ローカルから実行）**: `python3 scripts/sync_cloud_repo.py`（`data/html/` を除いた約56MBを `iinumac/keiba_cloud` へ同期）

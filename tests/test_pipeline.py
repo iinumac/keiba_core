@@ -667,6 +667,10 @@ def test_strategy_stage_order():
     check('買い目用モデルは速度特徴量を含む', 'r3_time_z' in f)
     check('買い目用モデルは前走のズレを含む', 'p1_gap' in f)
     check('買い目用モデルは市場を含む', 'odds' in f)
+    check('買い目用モデルは支持率・混戦度を含む',
+          {'win_support', 'support_top3', 'race_n_eff'} <= set(f))
+    check('市場なしモデルに支持率特徴量が混ざっていない',
+          not ({'win_support', 'support_top3', 'race_n_eff', 'log_odds'} & set(stages.MARKET_FREE_FEATURES)))
     check('関係ない列は入らない', 'unrelated' not in f)
     check('重複が無い', len(f) == len(set(f)))
     check('ステージ4が共通定義を使う',
@@ -841,6 +845,7 @@ def test_pace():
 def test_views():
     """目線ごとの上位3頭の表。"""
     print('\n[目線]')
+    import numpy as np
     from keiba import views
     t = pd.DataFrame({'馬名': list('ABCDE'), '人気': [1, 2, 3, 4, 7], '印': ['', '', '', '', ''],
                       '市場あり': [.6, .5, .4, .3, .2], '指数・近3走': [-.5, -.8, 0, .4, .9],
@@ -887,6 +892,56 @@ def test_views():
     fa = views._figure_summary(fg, ['a'], '2026-10-10')
     check('芝ダが分からなければ全過去走', abs(fa.loc['a', '指数・最高'] - 2.0) < 1e-9)
     views._CACHE.pop('transfer', None)
+    rt = pd.DataFrame({'人気': [1, 2, 3, 6, 4, 7], '補正スコア': [.6, .5, .4, .2, .3, .1],
+                       '凡走点': [0.5, 0.0, 2.4, 0.0, 2.1, 0.0], '市場あり_偏差値': [70, 62, 55, 45, 50, 40],
+                       '能力_順': [2, 3, 1, 5, 4, 6], '指数・最高_順': [3, 4, 5, 2, 1, 6], '指数・近3走_順': [1, 2, 3, 4, 5, 6]},
+                      index=[1, 2, 3, 4, 5, 6])
+    rec = views.recommend(rt)
+    check('推奨区分：補正スコア1位・凡走点低は◎', rec[1] == '◎', f'{rec.to_dict()}')
+    check('推奨区分：補正スコア2位・凡走点低は○', rec[2] == '○', f'{rec.to_dict()}')
+    check('推奨区分：能力・指数1位でも凡走点2.0以上は△', rec[3] == '△' and rec[5] == '△')
+    check('推奨区分：人気薄で指数2位以内・凡走点0は☆', rec[4] == '☆')
+    check('推奨区分：当てはまらない馬は空欄', rec[6] == '')
+    rt_tanana = rt.assign(補正スコア=[.6, .5, .45, .4, .2, .1], 凡走点=[0.5, 0.0, 1.2, 0.0, 2.1, 0.0],
+                          能力_順=[1, 3, 2, 5, 4, 6], **{'市場あり_偏差値': [70, 62, 58, 45, 50, 40], '指数・近3走_順': [1, 2, 3, 4, 5, 6]})
+    rec_t = views.recommend(rt_tanana)
+    check('推奨区分：補正スコア3位・凡走点1.5未満・実力2位以内は▲', rec_t[3] == '▲', f'{rec_t.to_dict()}')
+    check('推奨区分：新馬戦（過去指標が全員欠損）は全頭空欄',
+          (views.recommend(rt.assign(能力_順=np.nan, **{'指数・最高_順': np.nan, '指数・近3走_順': np.nan})) == '').all())
+    rt2 = rt.assign(能力_順=[2, 3, 4, 5, 6, 1], **{'指数・最高_順': [3, 4, 5, 2, 6, 1]})
+    check('推奨区分：能力・指数1位でない人気馬の凡走点2.0以上は✕', views.recommend(rt2)[3] == '✕' and views.recommend(rt2)[5] == '✕')
+    rt3 = rt2.assign(市場なし_順=[1, 3, 2, 5, 6, 4], 能力_順=[1, 3, 2, 5, 6, 4], **{'指数・近3走_順': [1, 3, 2, 4, 5, 6]})
+    check('推奨区分：実力4指標のうち3つ以上で2位以内なら凡走点2.0以上でも△', views.recommend(rt3)[3] == '△')
+
+    # 市場の見込み・支持率ベースの新基準テスト
+    rt_konsen = rt.assign(補正スコア=[.45, .40, .35, .20, .30, .10],
+                          市場の見込み=[.45, .40, .35, .20, .30, .10])
+    check('推奨区分：大混戦（補正スコア50%未満）の1番手は◎ではなく○',
+          views.recommend(rt_konsen)[1] == '○', f'{views.recommend(rt_konsen).to_dict()}')
+    rt_mkt = pd.DataFrame({
+        '人気': [1, 2, 3, 4, 5, 6],
+        '単勝': [1.4, 3.0, 5.0, 18.0, 7.5, 40.0],
+        '市場の見込み': [.80, .55, .40, .20, .32, .10],
+        '補正スコア': [.80, .55, .40, .20, .30, .10],
+        '凡走点': [0.5, 0.5, 0.5, 0.0, 2.5, 2.5],
+        '市場あり_偏差値': [72, 60, 54, 42, 48, 38],
+        '能力_順': [1, 2, 3, 4, 5, 6],
+        '指数・最高_順': [1, 3, 4, 2, 5, 6],
+        '指数・近3走_順': [1, 2, 3, 4, 5, 6],
+    }, index=[1, 2, 3, 4, 5, 6])
+    rec_mkt = views.recommend(rt_mkt)
+    check('推奨区分：市場見込み25%未満の4人気（指数2位・凡走点0）は☆', rec_mkt[4] == '☆', f'{rec_mkt.to_dict()}')
+    check('推奨区分：市場見込み30%以上の5人気（凡走点2.0以上）は✕', rec_mkt[5] == '✕', f'{rec_mkt.to_dict()}')
+    check('推奨区分：市場見込み20%の4人気は凡走点2.0以上でも✕にしない',
+          views.recommend(rt_mkt.assign(凡走点=[0.5, 0.5, 0.5, 2.5, 2.5, 2.5]))[4] == '')
+    warn_mkt = views.cautioned(rt_mkt.assign(凡走点=[0.5, 0.5, 0.5, 2.5, 2.5, 2.5]))
+    check('要注意：市場見込み25%以上が対象（見込み20%の4人気は除外、32%の5人気は対象）',
+          list(warn_mkt.index) == [5], f'{list(warn_mkt.index)}')
+    t2 = t.assign(推奨=['◎', '○', '✕', '☆', ''], 能力_順=[1, 2, 3, 4, 5])
+    md2 = views.to_markdown({'venue_name': '東京', 'race_num': 11, 'race_name': 'テスト'}, t2)
+    check('推奨区分の欄に区分ごとの馬が出る',
+          '◎ 本命・信頼軸：1 A' in md2 and '○ 対抗・有力：2 B' in md2 and '✕ 危険な人気馬：3 C' in md2)
+    check('要注意で能力1位の馬には相手推奨と付く', '※能力トップのため相手推奨' in md2.split('4. 要注意')[1].split('\n- 3 C')[0])
     closers = md.split('5. 差し・追込型')[1]
     check('差し・追込型のリストは補正スコア順', closers.index('2 B') < closers.index('4 D') and '1 A' not in closers)
     info = pd.DataFrame({'horse_id': ['h1'] * 3 + ['h2'] * 3 + ['h3'] * 2,
@@ -1040,6 +1095,246 @@ def test_store_upsert_is_isolated():
         check('内容が更新されている', got.iloc[0]['race_name'] == '更新後')
 
 
+def test_tenkai():
+    print('\n[展開予想]')
+    from keiba import tenkai
+    df = pd.DataFrame({'4角秒差': [0.0, 0.08, 0.45, 1.30]},
+                      index=pd.Index([3, 11, 6, 12], name='馬番'))
+    fm = tenkai._formation_string(df)
+    check('4角隊列文字列：並走と馬身差の区切り', fm == '(*3,11) - 6 = 12', fm)
+
+
+def test_context():
+    print('\n[文脈・コメント診断]')
+    from keiba import context
+    reb_p, reb_t, cut_p, cut_t = context.analyze_comment_signals({
+        'p1': '次を考えると向正面で動きづらかった。脚を余している。',
+        'p2': '距離は延びた方がさらにいい。',
+        'pre': '叩いて気配がグンと上向いた。',
+    })
+    check('前走・前々走コメントから巻き返しサインを抽出', reb_p >= 3.0 and len(reb_t) >= 3, f'{reb_p} {reb_t}')
+    check('好転コメントに消しサインは立たない', cut_p == 0.0, f'{cut_p}')
+
+    reb_p2, _, cut_p2, cut_t2 = context.analyze_comment_signals({
+        'p1': '馬場とスローのペースが味方してうまく噛み合った。',
+        'p2': '本来は1800〜2000mがベストで一気の距離延長が鍵。',
+        'pre': '',
+    })
+    check('前走・前々走コメントから消し・フロックサインを抽出', cut_p2 >= 3.0 and len(cut_t2) >= 2, f'{cut_p2} {cut_t2}')
+
+
+def test_fast_predict():
+    """指定レース優先取得・後続抽出・原子的保存・リーク防止・ベクトル化集計。"""
+    print('\n[高速オンデマンド予想]')
+    import datetime as dt
+    import json
+    import numpy as np
+    from keiba import fast_predict, features, shutuba
+
+    # 1. レース指定の解釈（全角や 12 桁 race_id を含む）
+    check('場名+Rを解釈', fast_predict.parse_race_spec('福島8R') == {'race_id': None, 'venue': '福島', 'race_num': 8})
+    check('全角レース番号を解釈', fast_predict.parse_race_spec('８Ｒ') == {'race_id': None, 'venue': None, 'race_num': 8})
+    check('番号のみを解釈', fast_predict.parse_race_spec('8R') == {'race_id': None, 'venue': None, 'race_num': 8})
+    check('12桁 race_id を解釈', fast_predict.parse_race_spec('202603030508')['race_id'] == '202603030508')
+
+    # 2. 対象・後続レースの抽出（当日全場 & 発走時刻順）
+    cards = [
+        {'race_id': '202603030507', 'date': '2026-11-21', 'venue_name': '福島', 'race_num': 7, 'start_time': '13:15'},
+        {'race_id': '202603030508', 'date': '2026-11-21', 'venue_name': '福島', 'race_num': 8, 'start_time': '13:50'},
+        {'race_id': '202603030509', 'date': '2026-11-21', 'venue_name': '福島', 'race_num': 9, 'start_time': '14:25'},
+        {'race_id': '202605050507', 'date': '2026-11-21', 'venue_name': '東京', 'race_num': 7, 'start_time': '13:25'},
+        {'race_id': '202605050508', 'date': '2026-11-21', 'venue_name': '東京', 'race_num': 8, 'start_time': '14:00'},
+        {'race_id': '202605050509', 'date': '2026-11-21', 'venue_name': '東京', 'race_num': 9, 'start_time': '14:35'},
+        {'race_id': '202608060509', 'date': '2026-11-21', 'venue_name': '京都', 'race_num': 9, 'start_time': '14:30'},
+    ]
+    all_ids = [c['race_id'] for c in cards]
+    targets = fast_predict.resolve_target_race_ids(['福島8R'], all_ids, local_cards=cards)
+    check('対象レースIDのみ解決', targets == ['202603030508'], str(targets))
+    check('場名なしは全場同Rを解決',
+          fast_predict.resolve_target_race_ids(['8R'], all_ids, local_cards=cards) == ['202603030508', '202605050508'])
+
+    followup_all = fast_predict.select_followup_race_ids(
+        targets, all_ids, local_cards=cards, now=dt.datetime(2026, 11, 21, 13, 40), same_venue_only=False)
+    check('後続抽出：全場の対象以降を発走時刻順に返す（前Rと自身を除く）',
+          followup_all == ['202605050508', '202603030509', '202608060509', '202605050509'],
+          str(followup_all))
+    followup_same = fast_predict.select_followup_race_ids(
+        targets, all_ids, local_cards=cards, now=dt.datetime(2026, 11, 21, 13, 40), same_venue_only=True)
+    check('後続抽出：same_venue_only=True で場内のみに絞れる',
+          followup_same == ['202603030509'], str(followup_same))
+
+    # 3. アトミック保存
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / 'cards.json'
+        shutuba.save_cards_atomic(p, [{'race_id': '202603030507', 'date': '2026-11-21', 'horses': [{'horse_number': 1, 'odds': 3.0}]}])
+        merged = shutuba.save_cards_atomic(p, [{'race_id': '202603030508', 'date': '2026-11-21', 'horses': [{'horse_number': 1, 'odds': 5.0}]}])
+        check('原子保存：既存レースを保持したままマージ', len(merged) == 2 and {c['race_id'] for c in merged} == {'202603030507', '202603030508'})
+        loaded = json.loads(p.read_text(encoding='utf-8'))
+        check('原子保存：JSON として正常に読める', len(loaded) == 2)
+
+    # 4. リーク防止ガード
+    check('ライブストア判定：通常時は True', store.is_live_store())
+    orig_rt = store.read_table
+    try:
+        store.read_table = lambda *a, **k: orig_rt(*a, **k)
+        check('ライブストア判定：差し替え時は False（キャッシュ迂回）', not store.is_live_store())
+    finally:
+        store.read_table = orig_rt
+
+    # 5. ベクトル化ヘルパーの途中欠損跨ぎ
+    vec = pd.DataFrame({'horse_id': ['H'] * 5, 'v': [2.0, np.nan, 1.0, np.nan, 3.0]})
+    ex_max = features._past_expanding_max(vec, 'v', 'horse_id').tolist()
+    r3_mean = features._past_rolling3_mean(vec, 'v', 'horse_id').tolist()
+    check('ベクトル化 cummax：途中の欠損を跨いで過去最大値を維持',
+          pd.isna(ex_max[0]) and ex_max[1:] == [2.0, 2.0, 2.0, 2.0], str(ex_max))
+    check('ベクトル化 rolling3：途中の欠損を除いて直近3走平均',
+          pd.isna(r3_mean[0]) and r3_mean[1:] == [2.0, 2.0, 1.5, 1.0], str(r3_mean))
+
+    # 6. クラウド直接取得ガード
+    import os
+    from keiba import fetch
+
+    env_keys = ('COLAB_RELEASE_TAG', 'KEIBA_CLOUD_DIRECT', 'KEIBA_ALLOW_LOCAL_FETCH')
+    saved_env = {k: os.environ.get(k) for k in env_keys}
+    try:
+        for k in env_keys:
+            os.environ.pop(k, None)
+        blocked = False
+        try:
+            fetch.ensure_allowed()
+        except fetch.LocalFetchBlocked:
+            blocked = True
+        check('環境変数未設定時は LocalFetchBlocked を送出', blocked)
+
+        os.environ['KEIBA_CLOUD_DIRECT'] = '1'
+        allowed = False
+        try:
+            fetch.ensure_allowed()
+            allowed = fetch.on_cloud_direct()
+        except fetch.LocalFetchBlocked:
+            allowed = False
+        check('KEIBA_CLOUD_DIRECT=1 時は on_cloud_direct()=True かつ許可', allowed)
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def test_betting_guide_and_anomalies():
+    """単複オッズ異常乖離検知・展開緩和✕・無印PU1.5加点・妙味度・10点以内三連複ガイド。"""
+    print('\n[買い方ガイド・異常乖離・展開緩和]')
+    from keiba import context, shutuba, views
+
+    # 1. 負の複勝オッズ防御（_fetch_odds_once 相当 & _pos_float）
+    check('負の複勝オッズを NaN に落とす', pd.isna(views._pos_float(-3.0)) and views._pos_float(5.0) == 5.0)
+    class _DummyResp:
+        status_code = 200
+        text = (
+            '{"status": "middle", "data": {"official_datetime": "2026-11-21 15:00:00", '
+            '"odds": {"1": {"1": ["2.5", "", "1"], "5": ["999.9", "", "16"]}, '
+            '"2": {"1": ["1.3", "1.6", "1"], "5": ["-3.0", "999.9", "16"]}}}}'
+        )
+    class _DummyFetcher:
+        def get(self, *_a, **_k):
+            return _DummyResp()
+    got_odds = shutuba._fetch_odds_once('202603030511', _DummyFetcher(), 'update')['odds']
+    check('取消異常値（単勝999.9・複勝-3.0）を除外する', 5 not in got_odds and got_odds[1]['place_min'] == 1.3, str(got_odds))
+
+    # 2. 単複オッズ異常乖離検知（誤検知なし＋異常検知あり）
+    anom_card = {
+        'venue_name': '福島', 'race_num': 6, 'race_name': 'テスト未勝利', 'condition': '本賞金:550万円',
+        'horses': [
+            {'horse_number': 1, 'horse_name': '本命馬', 'odds': 2.0, 'place_min': 1.3, 'place_max': 1.5},
+            {'horse_number': 2, 'horse_name': '対抗馬', 'odds': 4.5, 'place_min': 1.8, 'place_max': 2.4},
+            {'horse_number': 3, 'horse_name': '単穴馬', 'odds': 8.0, 'place_min': 2.5, 'place_max': 3.5},
+            {'horse_number': 4, 'horse_name': '中穴馬', 'odds': 12.0, 'place_min': 3.5, 'place_max': 5.0},
+            {'horse_number': 5, 'horse_name': '異常偏り', 'odds': 6.5, 'place_min': 5.0, 'place_max': 8.2},
+            {'horse_number': 6, 'horse_name': '大穴馬', 'odds': 40.0, 'place_min': 9.0, 'place_max': 14.0},
+        ],
+    }
+    anoms = views.odds_anomalies(anom_card)
+    check('単複オッズ異常乖離：異常馬のみ検知し2倍台本命を誤検知しない',
+          [a['horse_number'] for a in anoms] == [5], str(anoms))
+
+    # 3. 展開緩和✕（単騎逃げは3列目警戒に残るが軸にならない）＆ 無印PU1.5加点
+    ctx_df = pd.DataFrame([
+        {'馬名': '本命A', '人気': 1, '単勝': 2.2, '市場の見込み': 0.65, '推奨': '◎', 'ピックアップ点': 1.5, '凡走点': 0.3,
+         '市場なし順': 1, '能力順': 1, '総合判定': '👑有力軸', '巻き返し点': 0.5, '消し点': 0.0, '展開順位': 3,
+         '展開印': '', '4角位置': '中', '単騎逃げ': False, '展開有利逃げ先行': False, '単複異常乖離': False,
+         '補正スコア': 0.66, '適性・道悪診断': '標準', 'コース適性': False, '道悪適性': False, '道悪初': False,
+         '同距離以上G1G2好走': False, '体重戻り': False, '消し根拠': ''},
+        {'馬名': '単騎逃B', '人気': 2, '単勝': 4.0, '市場の見込み': 0.42, '推奨': '✕', 'ピックアップ点': 0.0, '凡走点': 2.5,
+         '市場なし順': 5, '能力順': 4, '総合判定': '⚠️危険人気馬(消し候補)', '巻き返し点': 0.0, '消し点': 2.8, '展開順位': 1,
+         '展開印': '単騎逃げ', '4角位置': '前', '単騎逃げ': True, '展開有利逃げ先行': True, '単複異常乖離': False,
+         '補正スコア': 0.40, '適性・道悪診断': '標準', 'コース適性': False, '道悪適性': False, '道悪初': False,
+         '同距離以上G1G2好走': False, '体重戻り': False, '消し根拠': '先行型'},
+        {'馬名': '非有利✕C', '人気': 3, '単勝': 5.5, '市場の見込み': 0.34, '推奨': '✕', 'ピックアップ点': 0.0, '凡走点': 2.6,
+         '市場なし順': 6, '能力順': 5, '総合判定': '⚠️危険人気馬(消し候補)', '巻き返し点': 0.0, '消し点': 2.8, '展開順位': 7,
+         '展開印': '', '4角位置': '後ろ', '単騎逃げ': False, '展開有利逃げ先行': False, '単複異常乖離': False,
+         '補正スコア': 0.31, '適性・道悪診断': '標準', 'コース適性': False, '道悪適性': False, '道悪初': False,
+         '同距離以上G1G2好走': False, '体重戻り': False, '消し根拠': '休み明け'},
+        {'馬名': '有力D', '人気': 4, '単勝': 7.5, '市場の見込み': 0.31, '推奨': '○', 'ピックアップ点': 0.5, '凡走点': 0.3,
+         '市場なし順': 2, '能力順': 2, '総合判定': '△連下・押さえ', '巻き返し点': 0.0, '消し点': 0.0, '展開順位': 4,
+         '展開印': '', '4角位置': '中', '単騎逃げ': False, '展開有利逃げ先行': False, '単複異常乖離': False,
+         '補正スコア': 0.33, '適性・道悪診断': '標準', 'コース適性': False, '道悪適性': False, '道悪初': False,
+         '同距離以上G1G2好走': False, '体重戻り': False, '消し根拠': ''},
+        {'馬名': '無印PU_E', '人気': 6, '単勝': 12.0, '市場の見込み': 0.22, '推奨': '', 'ピックアップ点': 1.5, '凡走点': 1.2,
+         '市場なし順': 4, '能力順': 3, '総合判定': '△連下・押さえ', '巻き返し点': 0.5, '消し点': 0.0, '展開順位': 5,
+         '展開印': '', '4角位置': '中', '単騎逃げ': False, '展開有利逃げ先行': False, '単複異常乖離': False,
+         '補正スコア': 0.23, '適性・道悪診断': '標準', 'コース適性': False, '道悪適性': False, '道悪初': False,
+         '同距離以上G1G2好走': False, '体重戻り': False, '消し根拠': ''},
+        {'馬名': '特注☆F', '人気': 8, '単勝': 25.0, '市場の見込み': 0.14, '推奨': '☆', 'ピックアップ点': 1.5, '凡走点': 0.0,
+         '市場なし順': 3, '能力順': 6, '総合判定': '💡展開・能力穴', '巻き返し点': 1.2, '消し点': 0.0, '展開順位': 2,
+         '展開印': '', '4角位置': '差し', '単騎逃げ': False, '展開有利逃げ先行': False, '単複異常乖離': False,
+         '補正スコア': 0.16, '適性・道悪診断': '標準', 'コース適性': False, '道悪適性': False, '道悪初': False,
+         '同距離以上G1G2好走': False, '体重戻り': False, '消し根拠': ''},
+        {'馬名': '抑えG', '人気': 7, '単勝': 18.0, '市場の見込み': 0.16, '推奨': '', 'ピックアップ点': 0.5, '凡走点': 0.5,
+         '市場なし順': 7, '能力順': 7, '総合判定': '△連下・押さえ', '巻き返し点': 0.0, '消し点': 0.0, '展開順位': 6,
+         '展開印': '', '4角位置': '後ろ', '単騎逃げ': False, '展開有利逃げ先行': False, '単複異常乖離': False,
+         '補正スコア': 0.17, '適性・道悪診断': '標準', 'コース適性': False, '道悪適性': False, '道悪初': False,
+         '同距離以上G1G2好走': False, '体重戻り': False, '消し根拠': ''},
+        {'馬名': '大穴PU_H', '人気': 11, '単勝': 45.0, '市場の見込み': 0.06, '推奨': '', 'ピックアップ点': 1.5, '凡走点': 1.0,
+         '市場なし順': 8, '能力順': 8, '総合判定': '△連下・押さえ', '巻き返し点': 0.0, '消し点': 0.0, '展開順位': 8,
+         '展開印': '', '4角位置': '後ろ', '単騎逃げ': False, '展開有利逃げ先行': False, '単複異常乖離': False,
+         '補正スコア': 0.07, '適性・道悪診断': '標準', 'コース適性': False, '道悪適性': False, '道悪初': False,
+         '同距離以上G1G2好走': False, '体重戻り': False, '消し根拠': ''},
+    ], index=pd.Index([1, 2, 3, 4, 5, 6, 7, 8], name='馬番'))
+
+    base_card = {'venue_name': '東京', 'race_num': 9, 'race_name': 'テスト1勝クラス', 'condition': '本賞金:800万円', 'track_condition': '良'}
+    val_s = context.assess_race_value(base_card, ctx_df)
+    check('妙味度判定：◎軸＋消せる✕＋☆×PU1.5はSランク', val_s['tier'] == 'S', str(val_s))
+
+    # 大混戦（1番人気4.5倍、◎なし）はC（見送り推奨）
+    df_c = ctx_df.copy()
+    df_c['推奨'] = df_c['推奨'].replace({'◎': '○'})
+    df_c['単勝'] = [4.5, 5.0, 6.0, 7.5, 12.0, 25.0, 18.0, 45.0]
+    check('妙味度判定：1番人気4.0倍超＋◎なしはC見送り推奨',
+          context.assess_race_value(base_card, df_c)['tier'] == 'C')
+
+    # 無印PU1.5加点とタグ
+    p_e = context._partner_priority_score(ctx_df.loc[5], False)
+    p_g = context._partner_priority_score(ctx_df.loc[7], False)
+    tags_e = context._partner_reason_tags(ctx_df.loc[5], False)
+    check('無印PU1.5（市場<30%）へ+5.0加点され📌PU1.5穴タグが付く', p_e > p_g + 4.0 and '📌PU1.5穴' in tags_e, f'{p_e} vs {p_g}, {tags_e}')
+
+    # 通常レースの買い方ガイド：10点以内標準（15点なし）、展開緩和✕表示、限定単複枠（無印PU_Eは入り、45倍Hは対象外）
+    g_std = context._build_trio_guide(base_card, ctx_df)
+    check('展開緩和：単騎逃げ✕（2単騎逃B）が3列目警戒に残り、非有利✕（3非有利✕C）は消し',
+          '展開警戒（完全消しから3列目押さえへ緩和）**：2単騎逃B' in g_std and '3非有利✕C' in g_std.split('消し・割引')[1].split('相手上位')[0])
+    check('通常レース（G1以外）は7点・9点・6点のみで15点流しを出さない',
+          '（7点・標準' in g_std and '（9点・穴広げ' in g_std and '（6点・Aランク' in g_std and '15点' not in g_std)
+    check('任意単複候補に市場15〜30%・30倍未満の無印PU_Eが入り、45倍の大穴PU_Hは参考枠へ分離',
+          '5番 無印PU_E' in g_std.split('任意単複')[1].split('参考')[0] and '8大穴PU_H' in g_std.split('参考')[1])
+
+    # G1レースのみ12点・15点併記、3勝以上・G1では任意単複候補から外れる
+    g1_card = {**base_card, 'race_name': 'テストG1', 'grade': 'G1', 'condition': '本賞金:18000万円'}
+    g_g1 = context._build_trio_guide(g1_card, ctx_df)
+    check('G1レースは12点・15点のG1任意広げ枠を併記する', 'G1任意広げ①' in g_g1 and '（15点）' in g_g1)
+    check('G1レースでは未勝利〜2勝限定の任意単複候補を出さない', '任意単複（複勝中心）候補' not in g_g1)
+
+
 def main():
     for fn in [test_manifest_roundtrip, test_parser_version_triggers_reparse,
                test_warehouse_integrity, test_validate_rejects_empty_pages,
@@ -1051,7 +1346,8 @@ def main():
                test_strategy_stage_order,
                test_pace, test_views, test_flags, test_merge_cards, test_audit,
                test_pipeline_range, test_duckdb,
-               test_store_upsert_is_isolated]:
+               test_store_upsert_is_isolated, test_tenkai, test_context,
+               test_fast_predict, test_betting_guide_and_anomalies]:
         fn()
     print('\n' + '=' * 50)
     if FAILS:

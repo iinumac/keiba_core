@@ -73,12 +73,14 @@ else:
 
 
 # ここから先は、その日より前のデータだけが見えるようにする
+_all_races = _rt('races')
+_keep = set(_all_races.loc[pd.to_datetime(_all_races['date']) < CUT, 'race_id'].astype(str))
+
+
 def read_table(table, *a, **k):
     df = _rt(table, *a, **k)
     if table in ('races', 'results', 'payouts', 'odds'):
-        races = _rt('races', *a, **k)
-        keep = set(races.loc[pd.to_datetime(races['date']) < CUT, 'race_id'].astype(str))
-        df = df[df['race_id'].astype(str).isin(keep)]
+        df = df[df['race_id'].astype(str).isin(_keep)]
     return df
 
 
@@ -90,10 +92,14 @@ def load_for_features(*a, **k):
 
 store.read_table, store.load_for_features = read_table, load_for_features
 
+for c in cards:
+    c['date'] = day.isoformat()
+from keiba import stages
+stages.score_upcoming(cards)
+
 stats = {v: [0, 0] for v in views.VIEWS + ['1番人気', '補正スコア']}
 body, rows = [], []
 for c in sorted(cards, key=lambda c: c['race_id']):
-    c['date'] = day.isoformat()
     t = views.race_views(c)
     rid = str(c['race_id'])
     if t.empty:
@@ -133,7 +139,9 @@ a = pd.concat(rows)
 a = a[a['着'].notna()]
 pk = a['_ピックアップ']
 wn = a['_要注意']
-lo, p5 = a['人気'] >= 4, a['人気'] <= flags.CAUTION_POP
+mkt = a['市場の見込み'] if '市場の見込み' in a and a['市場の見込み'].notna().any() else pd.Series(float('nan'), index=a.index)
+lo = (mkt < views.REC_LONGSHOT_MKT_PICK - 1e-9) if mkt.notna().any() else (a['人気'] >= 4)
+p5 = (mkt >= flags.CAUTION_MARKET_MIN - 1e-9) if mkt.notna().any() else (a['人気'] <= flags.CAUTION_POP)
 
 
 def rate(mask, col):
@@ -143,11 +151,11 @@ def rate(mask, col):
 S = [f'## まとめ（{len(rows)}レース）', '', '| 目線 | 1番手が3着内 |', '|---|---|']
 S += [f'| {v} | {h}/{n}（{h / n * 100:.0f}%） |' for v, (n, h) in stats.items() if n]
 S += ['', '| | 該当 | 該当しない |', '|---|---|---|',
-      f"| ピックアップ（人気4番以下）の3着内率 | {rate(lo & pk, 'top3')} | {rate(lo & ~pk, 'top3')} |",
-      f"| ピックアップ（1〜3番人気）の3着内率 | {rate(~lo & pk, 'top3')} | {rate(~lo & ~pk, 'top3')} |",
-      f"| 要注意（{flags.CAUTION_POP}番人気以内）の6着以下率 | {rate(wn, 'flop')} | {rate(p5 & ~wn, 'flop')} |"]
+      f"| ピックアップ（市場の見込み30%未満）の3着内率 | {rate(lo & pk, 'top3')} | {rate(lo & ~pk, 'top3')} |",
+      f"| ピックアップ（市場の見込み30%以上）の3着内率 | {rate(~lo & pk, 'top3')} | {rate(~lo & ~pk, 'top3')} |",
+      f"| 要注意（市場の見込み{int(flags.CAUTION_MARKET_MIN * 100)}%以上）の6着以下率 | {rate(wn, 'flop')} | {rate(p5 & ~wn, 'flop')} |"]
 CSV_COLS = (['race_id', 'レース', '馬番', '馬名', '人気', '単勝', '脚質', '着', '市場あり', '市場なし', '市場の見込み',
-             '補正スコア', 'ピックアップ点', '凡走点', 'ピックアップ', '要注意']
+             '補正スコア', 'ピックアップ点', '凡走点', 'ピックアップ', '要注意', '推奨']
             + [f'{v}_順' for v in views.VIEWS])
 a.reset_index().rename(columns={'index': '馬番', '_ピックアップ': 'ピックアップ', '_要注意': '要注意'}) \
     .reindex(columns=CSV_COLS).to_csv(DATA / f'{day.isoformat()}_views.csv', index=False)

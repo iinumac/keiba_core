@@ -152,6 +152,45 @@ def clean(races_df: pd.DataFrame, results_df: pd.DataFrame,
     return df
 
 
+def _past_expanding_mean(df: pd.DataFrame, col: str, keys) -> pd.Series:
+    """現在行を除いた過去走全体の平均を C レベル演算で求める。"""
+    key_list = [df[k] for k in keys] if isinstance(keys, (list, tuple)) else [df[keys]]
+    vals = pd.to_numeric(df[col], errors='coerce').astype(float)
+    p1 = vals.groupby(key_list, sort=False, dropna=False).shift(1)
+    cs = p1.fillna(0.0).groupby(key_list, sort=False, dropna=False).cumsum()
+    cnt = p1.notna().astype(int).groupby(key_list, sort=False, dropna=False).cumsum()
+    return cs / cnt.replace(0, np.nan)
+
+
+def _past_expanding_max(df: pd.DataFrame, col: str, keys) -> pd.Series:
+    """現在行を除いた過去走全体の最大値を求める（途中の欠損を跨いで保持）。"""
+    key_list = [df[k] for k in keys] if isinstance(keys, (list, tuple)) else [df[keys]]
+    vals = pd.to_numeric(df[col], errors='coerce').astype(float)
+    p1 = vals.groupby(key_list, sort=False, dropna=False).shift(1)
+    return p1.groupby(key_list, sort=False, dropna=False).cummax().groupby(
+        key_list, sort=False, dropna=False).ffill()
+
+
+def _past_expanding_min(df: pd.DataFrame, col: str, keys) -> pd.Series:
+    """現在行を除いた過去走全体の最小値を求める（途中の欠損を跨いで保持）。"""
+    key_list = [df[k] for k in keys] if isinstance(keys, (list, tuple)) else [df[keys]]
+    vals = pd.to_numeric(df[col], errors='coerce').astype(float)
+    p1 = vals.groupby(key_list, sort=False, dropna=False).shift(1)
+    return p1.groupby(key_list, sort=False, dropna=False).cummin().groupby(
+        key_list, sort=False, dropna=False).ffill()
+
+
+def _past_rolling3_mean(df: pd.DataFrame, col: str, keys) -> pd.Series:
+    """現在行を除いた直近3走の平均を shift(1..3) のベクトル演算で求める。"""
+    key_list = [df[k] for k in keys] if isinstance(keys, (list, tuple)) else [df[keys]]
+    vals = pd.to_numeric(df[col], errors='coerce').astype(float)
+    g = vals.groupby(key_list, sort=False, dropna=False)
+    p1, p2, p3 = g.shift(1), g.shift(2), g.shift(3)
+    tot = p1.fillna(0.0) + p2.fillna(0.0) + p3.fillna(0.0)
+    cnt = p1.notna().astype(int) + p2.notna().astype(int) + p3.notna().astype(int)
+    return tot / cnt.replace(0, np.nan)
+
+
 def add_horse_features(df: pd.DataFrame, config: FeatureConfig) -> pd.DataFrame:
     """馬の過去実績と前走情報。すべて shift() 済みでリークしない。"""
     df = df.sort_values(by=['horse_id', 'race_date'])
@@ -161,13 +200,10 @@ def add_horse_features(df: pd.DataFrame, config: FeatureConfig) -> pd.DataFrame:
     else:
         top3_fill = config.debut_top3_fill
 
-    grp = df.groupby('horse_id')
-    df['horse_expected_top3_rate'] = grp['is_top3'].transform(
-        lambda x: x.shift().expanding().mean()).fillna(top3_fill)
+    df['horse_expected_top3_rate'] = _past_expanding_mean(df, 'is_top3', 'horse_id').fillna(top3_fill)
     # C04 での呼び名。中身は同じ
     df['horse_prev_top3_rate'] = df['horse_expected_top3_rate']
-    df['horse_prev_win_rate'] = grp['is_win'].transform(
-        lambda x: x.shift().expanding().mean()).fillna(config.debut_win_fill)
+    df['horse_prev_win_rate'] = _past_expanding_mean(df, 'is_win', 'horse_id').fillna(config.debut_win_fill)
 
     shifts = {
         'prev_finish': ('finish_position', config.prev_finish_fill),
@@ -230,13 +266,11 @@ def add_speed_features(df: pd.DataFrame) -> pd.DataFrame:
         df[dst] = -(df[src] - g.transform('mean')) / sd
 
     df = df.sort_values(by=['horse_id', 'race_date'])
-    g = df.groupby('horse_id')
     for col, base in (('time_z', 'time'), ('last3f_z', 'l3f')):
-        s = g[col]
-        df[f'best_{base}_z'] = s.transform(lambda x: x.shift().expanding().max())
-        df[f'avg_{base}_z'] = s.transform(lambda x: x.shift().expanding().mean())
-        df[f'r3_{base}_z'] = s.transform(lambda x: x.shift().rolling(3, min_periods=1).mean())
-    df['best_last_3f'] = g['_l_raw'].transform(lambda x: x.shift().expanding().min())
+        df[f'best_{base}_z'] = _past_expanding_max(df, col, 'horse_id')
+        df[f'avg_{base}_z'] = _past_expanding_mean(df, col, 'horse_id')
+        df[f'r3_{base}_z'] = _past_rolling3_mean(df, col, 'horse_id')
+    df['best_last_3f'] = _past_expanding_min(df, '_l_raw', 'horse_id')
 
     return df.drop(columns=['_t_raw', '_l_raw'])
 
@@ -389,15 +423,141 @@ def add_course_features(df: pd.DataFrame, config: FeatureConfig) -> pd.DataFrame
     return df
 
 
+def add_field_relative_features(df: pd.DataFrame) -> pd.DataFrame:
+    """レース内での相対順位・トップ差を作る。出馬表の馬体重差し替え後にも呼び直せる。"""
+    df = df.copy()
+    rg = df.groupby('race_id')
+    rank_cols = (
+        'r3_time_z', 'best_time_z', 'fig_r3', 'fig_best',
+        's_fig_r3', 's_fig_best', 'l3fig_r3', 's_l3fig_r3', 's_r3_time_z',
+        'jockey_added_value', 'horse_prev_top3_rate',
+    )
+    for col in rank_cols:
+        if col in df.columns:
+            df[f'{col}_rank'] = rg[col].rank(ascending=False, method='min')
+    gap_cols = ('r3_time_z', 'best_time_z', 'fig_r3', 'fig_best', 's_fig_r3', 's_fig_best')
+    for col in gap_cols:
+        if col in df.columns:
+            df[f'{col}_gap'] = df[col] - rg[col].transform('max')
+    return df
+
+
+def add_domain_and_field_features(df: pd.DataFrame, races_df: pd.DataFrame) -> pd.DataFrame:
+    """馬場・ペース補正済みスピード指数（全体＆同芝ダ）、脚質、条件変化、レース内相対順位を作る。"""
+    from . import figure
+
+    df = df.sort_values(['horse_id', 'race_date', 'race_id']).reset_index(drop=True)
+
+    # 1. スピード指数（figure.add_figures）の過去集計（全体 ＆ 同芝ダ別）
+    req_fig_cols = {
+        'race_id', 'horse_id', 'horse_number', 'race_date', 'venue_code',
+        'surface', 'distance', 'time_seconds', 'last_3f', 'finish_position',
+        'first_corner', 'level_score', 'race_name',
+    }
+    req_race_cols = {'race_id', 'venue_code', 'surface', 'distance', 'track_condition', 'pace_first3f', 'pace_last3f'}
+    if (req_fig_cols <= set(df.columns) and req_race_cols <= set(races_df.columns)
+            and df['race_id'].nunique() >= 50):
+        fig_df = figure.add_figures(df, races_df)[['race_id', 'horse_id', 'figure', 'l3f_figure']].copy()
+        fig_df['race_id'] = fig_df['race_id'].astype(str)
+        fig_df['horse_id'] = fig_df['horse_id'].astype(str)
+        fig_df = fig_df.drop_duplicates(['race_id', 'horse_id'])
+        df['_rid_str'] = df['race_id'].astype(str)
+        df['_hid_str'] = df['horse_id'].astype(str)
+        df = df.merge(
+            fig_df.rename(columns={'race_id': '_rid_str', 'horse_id': '_hid_str'}),
+            on=['_rid_str', '_hid_str'],
+            how='left',
+        ).drop(columns=['_rid_str', '_hid_str'])
+    else:
+        df['figure'] = np.nan
+        df['l3f_figure'] = np.nan
+
+    df = df.sort_values(['horse_id', 'race_date', 'race_id']).reset_index(drop=True)
+    hid = df['horse_id']
+    gh = df.groupby(hid, sort=False)
+
+    df['fig_p1'] = gh['figure'].shift(1)
+    df['fig_r3'] = _past_rolling3_mean(df, 'figure', 'horse_id')
+    df['fig_best'] = _past_expanding_max(df, 'figure', 'horse_id')
+    df['l3fig_r3'] = _past_rolling3_mean(df, 'l3f_figure', 'horse_id')
+
+    # 同芝ダでの過去指数（芝とダートのスピード混同を防ぐ）
+    df['s_fig_r3'] = _past_rolling3_mean(df, 'figure', ['horse_id', 'surface_code'])
+    df['s_fig_best'] = _past_expanding_max(df, 'figure', ['horse_id', 'surface_code'])
+    df['s_l3fig_r3'] = _past_rolling3_mean(df, 'l3f_figure', ['horse_id', 'surface_code'])
+    if 'time_z' in df.columns:
+        df['s_r3_time_z'] = _past_rolling3_mean(df, 'time_z', ['horse_id', 'surface_code'])
+    else:
+        df['s_r3_time_z'] = np.nan
+
+    # 当走の指数はリーク防止のため削除
+    df = df.drop(columns=['figure', 'l3f_figure'])
+
+    # 2. 脚質・位置取り・先行馬比率
+    n_runners = df.groupby('race_id')['horse_id'].transform('count')
+    df['n_runners'] = n_runners
+    lc = pd.to_numeric(df['last_corner'], errors='coerce') if 'last_corner' in df.columns else pd.Series(np.nan, index=df.index)
+    pos = 1.0 - (lc - 1.0) / (n_runners - 1.0).clip(lower=1.0)
+    df['p1_pos'] = pos.groupby(hid, sort=False).shift(1)
+    pos_cs = df['p1_pos'].fillna(0.0).groupby(hid, sort=False).cumsum()
+    pos_cnt = df['p1_pos'].notna().astype(int).groupby(hid, sort=False).cumsum()
+    df['style'] = pos_cs / pos_cnt.replace(0, np.nan)
+    df['field_front'] = (df['style'] >= 0.7).astype(float).groupby(df['race_id']).transform('mean')
+
+    # 3. 条件変化（距離・馬場・クラス・馬体重増減）
+    prev_dist = gh['distance'].shift(1)
+    df['dist_change'] = (pd.to_numeric(df['distance'], errors='coerce') - pd.to_numeric(prev_dist, errors='coerce')).abs()
+    prev_surf = gh['surface_code'].shift(1)
+    df['surface_change'] = (df['surface_code'] != prev_surf).astype(float).where(prev_surf.notna())
+    if 'level_score' in df.columns:
+        prev_lv = gh['level_score'].shift(1)
+        df['level_change'] = pd.to_numeric(df['level_score'], errors='coerce') - pd.to_numeric(prev_lv, errors='coerce')
+    else:
+        df['level_change'] = np.nan
+
+    w = pd.to_numeric(df['horse_weight'], errors='coerce').where(lambda x: x > 0)
+    df['prev_horse_weight'] = w.groupby(hid, sort=False).shift(1)
+    df['weight_change_calc'] = w - df['prev_horse_weight']
+
+    # 4. レース内相対順位・トップ差
+    return add_field_relative_features(df)
+
+
 def add_market_features(df: pd.DataFrame, config: FeatureConfig) -> pd.DataFrame:
-    """オッズが示す市場の歪み。C04 の期待値戦略の中核。"""
+    """オッズが示す市場の歪みと支持率・混戦度。C04 の期待値戦略の中核。"""
+    from . import market
+
     odds = pd.to_numeric(df['odds'], errors='coerce')
     pop = pd.to_numeric(df['popularity'], errors='coerce')
+    valid_odds = odds.where(odds > 0)
 
     df['market_implied_win_prob'] = (1.0 - config.takeout_rate) / odds
     df['min_odds_in_race'] = df.groupby('race_id')['odds'].transform('min')
     df['odds_ratio_to_fav'] = odds / (df['min_odds_in_race'] + 1e-5)
     df['pop_odds_mismatch'] = pop * 2.5 - np.log(odds + 1)
+
+    # レース内正規化した単勝支持率と混戦度（オッズの絶対値・分布を直接表現）
+    inv = 1.0 / valid_odds
+    inv_sum = inv.groupby(df['race_id']).transform('sum').replace(0, np.nan)
+    sup = inv / inv_sum
+    df['win_support'] = sup
+
+    n_run = df.groupby('race_id')['odds'].transform('size').astype(float)
+    sup_top3 = pd.Series(np.nan, index=df.index, dtype=float)
+    ok = sup.notna() & (sup > 0) & (n_run > 0)
+    if ok.any():
+        coef = market.SUPPORT_TOP3_COEF
+        terms = market._support_terms(sup[ok].to_numpy(float), n_run[ok].to_numpy(float))
+        z = coef[0] + terms @ np.asarray(coef[1:])
+        sup_top3.loc[ok] = 1.0 / (1.0 + np.exp(-z))
+    df['support_top3'] = sup_top3
+    df['race_n_eff'] = 1.0 / (sup ** 2).groupby(df['race_id']).transform('sum').replace(0, np.nan)
+    max_sup = sup.groupby(df['race_id']).transform('max')
+    df['support_gap_to_fav'] = sup - max_sup
+    df['support_ratio_to_fav'] = sup / max_sup.replace(0, np.nan)
+    df['log_odds'] = np.log(valid_odds)
+    sup_rank = sup.groupby(df['race_id']).rank(ascending=False, method='first')
+    df['support_top3_sum'] = sup.where(sup_rank <= 3, 0.0).groupby(df['race_id']).transform('sum')
     return df
 
 
@@ -421,6 +581,7 @@ def build_features(races_df: pd.DataFrame, results_df: pd.DataFrame,
         df = add_recency_features(df)
     df = add_added_value(df)
     df = add_course_features(df, config)
+    df = add_domain_and_field_features(df, races_df)
     if config.market_features:
         df = add_market_features(df, config)
 

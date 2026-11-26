@@ -232,3 +232,12 @@ def connect(db_path: Optional[Path] = None,
     db_path = db_path or config.DUCKDB_PATH
     build_duckdb(db_path, warehouse)
     return duckdb.connect(str(db_path))
+
+
+_ORIG_READ_TABLE = read_table
+_ORIG_LOAD_FOR_FEATURES = load_for_features
+
+
+def is_live_store() -> bool:
+    """ウェアハウス読み出し関数が過去日フィルタ等で差し替えられていないか。"""
+    return read_table is _ORIG_READ_TABLE and load_for_features is _ORIG_LOAD_FOR_FEATURES

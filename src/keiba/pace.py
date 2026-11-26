@@ -72,11 +72,20 @@ def add_horse_pace_features(results: pd.DataFrame, races: pd.DataFrame) -> pd.Da
     df['time_z'] = -(t - g.transform('mean')) / g.transform('std').replace(0, np.nan)
 
     df = df.sort_values(['horse_id', 'race_date', 'race_id'])
-    h = df.groupby('horse_id')
-    df['style'] = h['pos'].transform(lambda x: x.shift().expanding().mean())
+    hid = df['horse_id']
+    h = df.groupby(hid, sort=False)
+
+    def _past_mean(vals: pd.Series) -> pd.Series:
+        s = pd.to_numeric(vals, errors='coerce').astype(float)
+        p1 = s.groupby(hid, sort=False).shift(1)
+        cs = p1.fillna(0.0).groupby(hid, sort=False).cumsum()
+        cnt = p1.notna().astype(int).groupby(hid, sort=False).cumsum()
+        return cs / cnt.replace(0, np.nan)
+
+    df['style'] = _past_mean(df['pos'])
     df['p1_pace'] = h['pace'].shift(1)
     df['p1_pos'] = h['pos'].shift(1)
-    df['p1_fin_ratio'] = (fin / df['n']).groupby(df['horse_id']).shift(1)
+    df['p1_fin_ratio'] = (fin / df['n']).groupby(hid, sort=False).shift(1)
     df['p1_l3f_vs_pos'] = h['l3f_vs_pos'].shift(1)
     front, back = df['p1_pos'] <= FRONT, df['p1_pos'] >= BACK
     df['p1_against'] = ((df['p1_pace'] == 'ハイ') & front) | ((df['p1_pace'] == 'スロー') & back)
@@ -85,8 +94,7 @@ def add_horse_pace_features(results: pd.DataFrame, races: pd.DataFrame) -> pd.Da
     heavy = df['track_condition'].isin(['重', '不良'])
     good = df['track_condition'] == '良'
     for name, mask in (('_tz_heavy', heavy), ('_tz_good', good)):
-        v = df['time_z'].where(mask)
-        df[name] = v.groupby(df['horse_id']).transform(lambda x: x.shift().expanding().mean())
+        df[name] = _past_mean(df['time_z'].where(mask))
     df['heavy_edge'] = df['_tz_heavy'] - df['_tz_good']
 
     df['field_front'] = (df['style'] <= FRONT).groupby(df['race_id']).transform('sum')

@@ -40,8 +40,11 @@ race.netkeiba.com は UTF-8、db.netkeiba.com は EUC-JP。
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import json
+import os
 import re
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from bs4 import BeautifulSoup
@@ -124,15 +127,23 @@ def _fetch_odds_once(race_id: str, fetcher: Fetcher, action: str) -> Dict:
     out: Dict[int, Dict[str, float]] = {}
     for umaban, values in table.items():
         try:
-            out[int(umaban)] = {'odds': float(values[0]), 'popularity': int(values[2])}
+            win_odds = float(values[0])
+            pop = int(values[2])
+            if win_odds > 0:
+                out[int(umaban)] = {'odds': win_odds, 'popularity': pop}
         except (TypeError, ValueError, IndexError):
             continue
     # 複勝は '2' に [下限, 上限, 人気] で入っている。3着内に来ることへの支持
+    # 取消馬では単勝 999.9 / 複勝 -3.0 等の異常値が入ることがあるため > 0 で防御する
     place = (data.get('odds') or {}).get('2') or {}
     for umaban, values in place.items():
         try:
-            out.setdefault(int(umaban), {}).update(
-                place_min=float(values[0]), place_max=float(values[1]))
+            num = int(umaban)
+            pmin, pmax = float(values[0]), float(values[1])
+            if pmin > 0 and pmax > 0:
+                out.setdefault(num, {}).update(place_min=pmin, place_max=pmax)
+            elif pmin <= 0 and num in out and out[num].get('odds', 0) >= 999.0:
+                out.pop(num, None)
         except (TypeError, ValueError, IndexError):
             continue
     return {'odds': out, 'updated_at': data.get('official_datetime'),
@@ -517,3 +528,35 @@ def merge_cards(saved: List[Dict], fresh: List[Dict]) -> List[Dict]:
 
 def to_json(cards: List[Dict], indent: int = 1) -> str:
     return json.dumps(cards, ensure_ascii=False, indent=indent)
+
+
+def save_cards_atomic(path: Path, fresh: List[Dict]) -> List[Dict]:
+    """既存出馬表 JSON と排他ロック下でマージし、一時ファイル経由でアトミック保存する。"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_name(f'.{path.name}.lock')
+    with open(lock_path, 'w') as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        try:
+            saved: List[Dict] = []
+            if path.exists():
+                try:
+                    loaded = json.loads(path.read_text(encoding='utf-8'))
+                    if isinstance(loaded, list):
+                        saved = loaded
+                except (ValueError, OSError):
+                    saved = []
+            merged = merge_cards(saved, fresh)
+            tmp = path.with_name(f'.{path.name}.tmp.{os.getpid()}')
+            try:
+                tmp.write_text(to_json(merged), encoding='utf-8')
+                os.replace(tmp, path)
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+            return merged
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)

@@ -60,6 +60,19 @@ SPEED_FEATURES = [
 prev_finish を上回る。
 """
 
+DOMAIN_FEATURES = [
+    'fig_p1', 'fig_r3', 'fig_best', 'l3fig_r3',
+    's_fig_r3', 's_fig_best', 's_l3fig_r3', 's_r3_time_z',
+    'p1_pos', 'style', 'field_front',
+    'dist_change', 'surface_change', 'level_change', 'weight_change_calc', 'n_runners',
+    'r3_time_z_rank', 'r3_time_z_gap', 'best_time_z_rank', 'best_time_z_gap',
+    'fig_r3_rank', 'fig_r3_gap', 'fig_best_rank', 'fig_best_gap',
+    's_fig_r3_rank', 's_fig_r3_gap', 's_fig_best_rank',
+    'l3fig_r3_rank', 's_l3fig_r3_rank', 's_r3_time_z_rank',
+    'jockey_added_value_rank', 'horse_prev_top3_rate_rank',
+]
+"""スピード指数（全体・同芝ダ）・脚質・条件変化・レース内相対順位。市場情報は含めない。"""
+
 MARKET_FREE_FEATURES = [
     # horse_expected_top3_rate は horse_prev_top3_rate と完全に同じ値
     # （features.py が別名で出している）なので入れない
@@ -68,16 +81,12 @@ MARKET_FREE_FEATURES = [
     'is_jockey_changed', 'jockey_added_value', 'trainer_added_value',
     'distance', 'surface_code', 'impost', 'horse_weight', 'horse_number',
     'level_score', 'age',
-] + SPEED_FEATURES
+] + SPEED_FEATURES + DOMAIN_FEATURES
 """市場の情報を一切使わない特徴量。
 
 「市場が見落としているもの」を測るには、市場と独立した推定が要る。
 オッズ・人気とその派生はもちろん、prev_odds と prev_popularity も
 前走とはいえ市場の評価なので外す。
-
-この構成での AUC は 0.7527（速度特徴量なしだと 0.7417）。
-単勝オッズ単独の 0.8189 には及ばない。市場は調教や当日の気配まで
-織り込んでいる。詳細は docs/MARKET.md。
 """
 
 RECENCY_FEATURES = [
@@ -95,15 +104,21 @@ RECENCY_FEATURES = [
 
 STRATEGY_FEATURES = [
     'popularity', 'odds', 'market_implied_win_prob', 'odds_ratio_to_fav',
-    'pop_odds_mismatch', 'horse_prev_win_rate', 'horse_prev_top3_rate',
+    'pop_odds_mismatch', 'win_support', 'support_top3', 'race_n_eff',
+    'support_gap_to_fav', 'support_ratio_to_fav', 'log_odds', 'support_top3_sum',
+    'horse_prev_win_rate', 'horse_prev_top3_rate',
     'prev_finish', 'prev_popularity', 'prev_odds', 'prev_last_3f',
     'days_since_last', 'is_debut', 'jockey_added_value', 'trainer_added_value',
     'distance', 'surface_code', 'impost', 'horse_weight', 'horse_number',
 ]
 
 
-STRATEGY_PARAMS = {'objective': 'binary', 'metric': 'auc', 'learning_rate': 0.05,
-                   'num_leaves': 63, 'verbose': -1, 'seed': 42}
+STRATEGY_PARAMS = {
+    'objective': 'binary', 'metric': 'auc',
+    'learning_rate': 0.03, 'num_leaves': 31,
+    'min_child_samples': 100, 'subsample': 0.8, 'subsample_freq': 1,
+    'colsample_bytree': 0.8, 'verbose': -1, 'seed': 42,
+}
 STRATEGY_ROUNDS = 600
 """買い目用モデルの学習条件。ステージ3（保存）とステージ4（評価）で共有する。"""
 
@@ -358,23 +373,37 @@ def train(push: bool = True) -> Dict:
         with open(config.MODEL_DIR / f'{name}.pkl', 'wb') as f:
             pickle.dump(m, f)
 
-    # 買い目用のモデル。ステージ4【1】と同じ作りで、ステージ5はこれで採点する。
-    # 上の2つは特徴量が少なく、買い目に使うと回収率が市場だけと変わらない
+    # 買い目用のモデル（市場あり）と市場なしモデル。
+    # 過去走のないデビュー馬（is_debut == 1）を学習から除き、実力・条件変化・相対指標を学ばせる
     from .features import C04_CONFIG
     df4 = build_features(races, results, C04_CONFIG)
     f_strat = strategy_feature_list(df4.columns)
+    f_free = [c for c in dict.fromkeys(MARKET_FREE_FEATURES) if c in df4.columns]
     X4 = model_input(df4, f_strat)
-    is_tr = (df4['year'] <= TRAIN_END_YEAR).to_numpy()
+    X4_free = model_input(df4, f_free)
+    is_tr = ((df4['year'] <= TRAIN_END_YEAR) & (df4['is_debut'] == 0)).to_numpy()
+    is_te_exp = ((df4['year'] > TRAIN_END_YEAR) & (df4['is_debut'] == 0)).to_numpy()
+
     m4 = lgb.train(STRATEGY_PARAMS, lgb.Dataset(X4[is_tr], df4.loc[is_tr, 'is_top3']),
                    num_boost_round=STRATEGY_ROUNDS)
-    aucs['model_strategy'] = roc_auc_score(df4.loc[~is_tr, 'is_top3'],
-                                           m4.predict(X4[~is_tr]))
+    aucs['model_strategy'] = roc_auc_score(df4.loc[df4['year'] > TRAIN_END_YEAR, 'is_top3'],
+                                           m4.predict(X4[df4['year'] > TRAIN_END_YEAR]))
     print(f"  model_strategy: テストAUC {aucs['model_strategy']:.4f}"
           f'（買い目用。{len(f_strat)}特徴量。ステージ5が使う）')
     with open(config.MODEL_DIR / 'model_strategy.pkl', 'wb') as f:
         pickle.dump({'model': m4, 'features': f_strat, 'config': 'C04',
                      'train_end_year': TRAIN_END_YEAR}, f)
-    del df4, X4
+
+    m_free = lgb.train(STRATEGY_PARAMS, lgb.Dataset(X4_free[is_tr], df4.loc[is_tr, 'is_top3']),
+                       num_boost_round=STRATEGY_ROUNDS)
+    aucs['model_free'] = roc_auc_score(df4.loc[is_te_exp, 'is_top3'],
+                                       m_free.predict(X4_free[is_te_exp]))
+    print(f"  model_free: テストAUC(既走馬) {aucs['model_free']:.4f}"
+          f'（市場なし。{len(f_free)}特徴量。目線表が使う）')
+    with open(config.MODEL_DIR / 'model_free.pkl', 'wb') as f:
+        pickle.dump({'model': m_free, 'features': f_free, 'config': 'C04',
+                     'train_end_year': TRAIN_END_YEAR}, f)
+    del df4, X4, X4_free
 
     # 最新評価値のスナップショット。同一日に複数レースがある場合に拾う行が
     # 定まるよう race_id まで含めて並べる（旧実装は行順依存だった）。
@@ -457,7 +486,7 @@ def strategy(push: bool = False, train_end_year: int = TRAIN_END_YEAR) -> Dict:
     for c in set(f_market + f_free):
         df[c] = pd.to_numeric(df[c], errors='coerce').replace(
             [np.inf, -np.inf], np.nan).fillna(0)
-    tr = df[df['year'] <= train_end_year]
+    tr = df[(df['year'] <= train_end_year) & (df['is_debut'] == 0)]
     te = df[df['year'] > train_end_year].copy()
 
     params = STRATEGY_PARAMS
@@ -604,7 +633,7 @@ def score_upcoming(cards: List[Dict], use_cache: bool = True,
         skip は買わない理由（買うなら空文字）。
     """
     import pickle
-    from . import config, store, segments, shutuba
+    from . import cache, config, store, segments, shutuba
     from .features import build_features, C04_CONFIG
 
     path = config.MODEL_DIR / 'model_strategy.pkl'
@@ -621,6 +650,17 @@ def score_upcoming(cards: List[Dict], use_cache: bool = True,
     want = {str(c['race_id']) for c in cards}
     pool = {str(c['race_id']): c for c in (warm or [])}
     pool.update({str(c['race_id']): c for c in cards})
+
+    if use_cache and store.is_live_store():
+        disk_up = cache.load_upcoming_cache()
+        for rid, c in pool.items():
+            if rid not in _UPCOMING_CACHE and rid in disk_up:
+                cached = disk_up[rid]
+                card_hids = {str(h.get('horse_id')) for h in c.get('horses', []) if h.get('horse_id')}
+                cached_hids = set(cached['horse_id'].astype(str)) if not cached.empty and 'horse_id' in cached else set()
+                if cached.empty or not card_hids or card_hids <= cached_hids:
+                    _UPCOMING_CACHE[rid] = cached
+
     todo = [c for rid, c in pool.items() if rid not in _UPCOMING_CACHE]
 
     if todo and want - set(_UPCOMING_CACHE):
@@ -634,10 +674,15 @@ def score_upcoming(cards: List[Dict], use_cache: bool = True,
             # 除外の判定は過去走だけで決まる。欠損のままの値で一度だけ出す
             new['_over'] = segments.overvalued(new)
             new['_thin'] = segments.thin_record(new)
+            new_entries = {}
             for rid in rows['race_id'].astype(str).unique():
-                _UPCOMING_CACHE[rid] = new[new['race_id'].astype(str) == rid]
+                entry = new[new['race_id'].astype(str) == rid]
+                _UPCOMING_CACHE[rid] = entry
+                new_entries[rid] = entry
+            if use_cache and store.is_live_store():
+                cache.save_upcoming_cache(new_entries)
 
-    parts = [_UPCOMING_CACHE[r] for r in want if r in _UPCOMING_CACHE]
+    parts = [_UPCOMING_CACHE[r] for r in want if r in _UPCOMING_CACHE and not _UPCOMING_CACHE[r].empty]
     up = pd.concat(parts) if parts else pd.DataFrame()
     if up.empty:
         return {}
@@ -651,6 +696,9 @@ def score_upcoming(cards: List[Dict], use_cache: bool = True,
         [fresh.get(k, {}).get('horse_weight') for k in pairs], index=up.index),
         errors='coerce')
     up = up.assign(horse_weight=announced.fillna(up['horse_weight']))
+    if 'prev_horse_weight' in up.columns:
+        hw_valid = pd.to_numeric(up['horse_weight'], errors='coerce').where(lambda x: x > 0)
+        up = up.assign(weight_change_calc=hw_valid - up['prev_horse_weight'])
     up = up.assign(
         odds=pd.to_numeric(pd.Series([fresh.get(k, {}).get('odds') for k in pairs],
                                      index=up.index), errors='coerce'),
@@ -659,8 +707,11 @@ def score_upcoming(cards: List[Dict], use_cache: bool = True,
     up = up[up['odds'].notna() & (up['odds'] > 0)]
     if up.empty:
         return {}
-    from .features import add_market_features
-    up = add_market_features(up.copy(), C04_CONFIG)
+    from .features import add_field_relative_features, add_market_features
+    up = up.copy()
+    up['n_runners'] = up.groupby('race_id')['horse_id'].transform('count')
+    up = add_field_relative_features(up)
+    up = add_market_features(up, C04_CONFIG)
 
     up = up.assign(score=bundle['model'].predict(model_input(up, bundle['features'])))
 

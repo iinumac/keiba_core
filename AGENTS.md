@@ -10,6 +10,8 @@ AI エージェント向けの入口。人向けの説明は README.md。
 
 ## 頼まれることが多い作業
 
+- **特定レースの予想をすぐに出す** → `scripts/race_now.py <レース指定>`（例：`福島8R`, `8R`, `202603030508`）を使う。
+  指定レースだけを Colab 経由で最速取得してレポートを先に出力し、当日の全場の後続レース更新とキャッシュ予熱は出力後にバックグラウンド実行する（セッション停止も自動）
 - **過去の開催日で予想ロジックを評価する** → `docs/EVALUATION.md` の手順どおりに行う
   （`scripts/replay_day.py <日付>` → `scripts/summarize_replays.py`）
 
@@ -32,3 +34,12 @@ AI エージェント向けの入口。人向けの説明は README.md。
 
 - 説明・コメント・レポートは日本語。数字には頭数・レース数を添える
 - 文書の言葉は、競馬の用語以外はやさしく（「3着内率」「人気」「市場の見込み」など既存の言い方に合わせる）
+
+## クラウド環境（Antigravity Remote Agents）での実行
+
+- **依存パッケージの導入**: `pip install -r requirements.txt`（未導入のとき）
+- **疎通確認**:
+  `KEIBA_CLOUD_DIRECT=1 python3 -c "import sys; sys.path.insert(0,'src'); from keiba import fetch; print(fetch.Fetcher().diagnose())"`
+- **速報予想**:
+  `KEIBA_CLOUD_DIRECT=1 python3 scripts/race_now.py <レース指定> --direct`
+- **注意**: クラウド環境でも大量取得はしない（指定レースのみ。レート制御 1秒/req は維持）。手元のローカル端末では引き続き `--direct` / `KEIBA_CLOUD_DIRECT=1` を使わず Colab 経由にする

@@ -8,6 +8,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = PROJECT_ROOT / 'data'
 HTML_DIR = DATA_DIR / 'html'
 WAREHOUSE_DIR = DATA_DIR / 'warehouse'
+CACHE_DIR = DATA_DIR / 'cache'
 MANIFEST_PATH = WAREHOUSE_DIR / 'manifest.parquet'
 DUCKDB_PATH = DATA_DIR / 'keiba.duckdb'
 MODEL_DIR = PROJECT_ROOT / 'models'

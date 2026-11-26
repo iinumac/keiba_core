@@ -12,6 +12,7 @@ venv/
 # store.connect() が無ければ自動生成するので、コミットしないこと。
 data/keiba.duckdb
 data/keiba.duckdb.wal
+data/cache/
 
 # エディタ
 .vscode/

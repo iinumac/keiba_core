@@ -100,7 +100,8 @@ def flop_points(score) -> np.ndarray:
 
 
 CAUTION_POP, CAUTION_POINTS = 5, 2.5
-"""要注意リストに載せる人気の範囲と凡走点（1〜5番人気で凡走点2.5以上なら6着以下が46〜53%）。"""
+CAUTION_MARKET_MIN = 0.25
+"""要注意リストに載せる市場の見込み（3着内確率）の下限と凡走点（単勝おおむね10〜12倍以内）。"""
 
 
 def pickup_flags(t: pd.DataFrame) -> pd.DataFrame:

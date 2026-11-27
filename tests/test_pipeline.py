@@ -260,7 +260,7 @@ def test_payout_matches_odds():
         sum(CASE WHEN p.n_win = 1 THEN 1 ELSE 0 END) AS solo
       FROM win w JOIN pay p
         ON w.race_id = p.race_id AND w.horse_number = p.horse_number
-    """).fetchone()
+    """).limit(1).fetchall()[0]
     check('単独1着なら 単勝払戻 == オッズ×100', row[0] == 0,
           f'{row[0]} 件 / {row[1]:,} 件')
 
@@ -270,7 +270,7 @@ def test_payout_matches_odds():
       SELECT count(*) FROM ex
       LEFT JOIN results r ON ex.race_id = r.race_id AND ex.hn = r.horse_number
       WHERE r.horse_number IS NULL
-    """).fetchone()[0]
+    """).limit(1).fetchall()[0][0]
     check('払戻の馬番がすべて結果に実在する', bad == 0, f'{bad} 件')
 
 
@@ -1085,7 +1085,7 @@ def test_duckdb():
     except ImportError:
         print('  - duckdb 未インストールのためスキップ')
         return
-    n = con.sql('SELECT count(*) FROM races').fetchone()[0]
+    n = con.sql('SELECT count(*) FROM races').limit(1).fetchall()[0][0]
     check('races ビューが引ける', n > 50000, f'{n:,} 件')
     cols = con.sql('SELECT * FROM race_results LIMIT 0').df().columns
     check('race_results にレース属性が含まれる',
